@@ -1,0 +1,1 @@
+"""InsightPilot background worker."""

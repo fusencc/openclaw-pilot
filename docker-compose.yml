@@ -1,0 +1,64 @@
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    environment:
+      POSTGRES_DB: insightpilot
+      POSTGRES_USER: insightpilot
+      POSTGRES_PASSWORD: insightpilot
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U insightpilot -d insightpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - redis-data:/data
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    environment: &app-environment
+      INSIGHTPILOT_DATABASE_URL: postgresql+asyncpg://insightpilot:insightpilot@postgres:5432/insightpilot
+      INSIGHTPILOT_REDIS_URL: redis://redis:6379/0
+      INSIGHTPILOT_INLINE_WORKER: "false"
+      INSIGHTPILOT_PROVIDER: ${INSIGHTPILOT_PROVIDER:-mock}
+      INSIGHTPILOT_CHAT_BASE_URL: ${INSIGHTPILOT_CHAT_BASE_URL:-https://api.openai.com/v1}
+      INSIGHTPILOT_CHAT_API_KEY: ${INSIGHTPILOT_CHAT_API_KEY:-}
+      INSIGHTPILOT_CHAT_MODEL: ${INSIGHTPILOT_CHAT_MODEL:-gpt-4.1-mini}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+    environment: *app-environment
+    depends_on:
+      api: { condition: service_healthy }
+    init: true
+    ipc: host
+    security_opt:
+      - seccomp=deploy/seccomp_profile.json
+
+volumes:
+  postgres-data:
+  redis-data:
