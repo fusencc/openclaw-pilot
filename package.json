@@ -1,0 +1,12 @@
+{
+  "name": "insightpilot",
+  "version": "2.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.16.0",
+  "scripts": {
+    "build": "pnpm --filter @insightpilot/extension build",
+    "lint": "pnpm --filter @insightpilot/extension lint",
+    "test": "pnpm --filter @insightpilot/extension test",
+    "typecheck": "pnpm --filter @insightpilot/extension typecheck"
+  }
+}

@@ -1,91 +1,115 @@
-# OpenClaw Pilot
+# InsightPilot
 
-![OpenClaw Pilot demo](docs/images/openclaw-pilot-demo.jpg)
+> 浏览器端受控企业调研 Agent：从 Google/Bing 检索、域名审批和网页采集，到证据化对比报告与多网页 RAG 问答。
 
-![OpenClaw floating window demo](docs/images/openclaw-floating-window-demo.png)
+InsightPilot 不是“网页总结按钮”。它展示一个完整 AI 应用如何管理长任务、浏览器权限、不可信网页、模型适配、证据引用、任务恢复、测试和部署。
 
-OpenClaw Pilot is a browser-side Agent pilot for capturing web context and turning active pages into actionable input for intelligent agents.
+## 核心流程
 
-It started as a Chrome extension side panel for OpenClaw, with hooks for reading page content, injecting browser context, and routing actions through a reverse gateway. The direction is to evolve it into a lightweight browser control layer where agents can observe pages, understand user context, and delegate tasks to model backends such as Gemini, Claude-compatible services, or other OpenClaw-connected agents.
+```mermaid
+flowchart LR
+  A["调研目标"] --> B["Google / Bing 搜索"]
+  B --> C{"域名审批"}
+  C -->|批准| D["Extension / Playwright 执行器"]
+  C -->|拒绝| B
+  D --> E["正文清洗与分块"]
+  E --> F["PostgreSQL + pgvector"]
+  F --> G["证据化对比报告"]
+  F --> H["带引用 RAG 问答"]
+```
 
-## What It Does
+## 已实现能力
 
-- Runs as a Manifest V3 Chrome extension.
-- Opens an OpenClaw side panel directly inside the browser.
-- Provides a floating OpenClaw window on top of active pages, keeping the agent workspace available while browsing, watching videos, or reading feeds.
-- Captures and injects webpage context for downstream agent workflows.
-- Provides reverse gateway modules for routing browser-side actions.
-- Includes content scripts, side panel UI assets, extension icons, and declarative network rules.
+- 受控 Agent 状态机与 `partial/failed/cancelled` 异常终态。
+- Google、Bing 独立 HTML 适配器与验证码降级。
+- ExtensionExecutor 和隔离 PlaywrightExecutor。
+- 单任务最多 5 页；非搜索域名必须经过产品审批和 Chrome optional host permission。
+- 仅允许搜索、导航、滚动、采集、提取链接和结束任务，不提供网页写工具。
+- 100,000 字符上限、约 900-token 分块、120-token 重叠。
+- OpenAI-compatible、OpenClaw、Mock Chat/Embedding Provider。
+- PostgreSQL/pgvector Top-8 任务内检索，报告与回答均返回来源证据。
+- Redis Worker、Alembic、Docker Compose、OpenAPI、SSE、WebSocket、结构化日志和 Prometheus 指标。
 
-## Product Direction
+## 架构
 
-OpenClaw Pilot is intended to become a browser Agent bridge:
+```text
+Chrome MV3 Extension                      Backend
+┌─────────────────────┐       REST/SSE    ┌─────────────────────┐
+│ React side panel    │ ────────────────> │ FastAPI             │
+│ approval + results  │                   │ state + API + events│
+├─────────────────────┤       WebSocket   ├─────────────────────┤
+│ read-only executor  │ <───────────────> │ Redis command bridge│
+└─────────────────────┘                   └──────────┬──────────┘
+                                                   │ Redis jobs
+                                        ┌──────────▼──────────┐
+                                        │ Worker + Playwright │
+                                        └──────────┬──────────┘
+                                                   │
+                                        ┌──────────▼──────────┐
+                                        │ Postgres + pgvector │
+                                        └─────────────────────┘
+```
 
-- Webpage capture: extract the current page, selected content, and browser state as agent context.
-- Agent delegation: route user tasks from the browser to OpenClaw agents.
-- Multi-model support: prepare the extension layer for Gemini, Claude-compatible models, and other model providers.
-- Browser automation: expose controlled browser actions through the extension runtime.
-- Side-panel and floating workflow: keep the agent close to the active browsing session without switching apps.
+## 本地启动
 
-## Repository Layout
+### Docker Compose（推荐）
 
-- `manifest.json`: Chrome extension manifest.
-- `background.js`: extension service worker.
-- `src/content-script.js`: page content bridge.
-- `src/read-inject.js`: injected page reader.
-- `src/reverse/`: reverse gateway and RPC modules.
-- `src/sidepanel.html`: side panel entry point.
-- `assets/`: bundled side panel assets and locale files.
-- `icons/`: extension icons and source artwork.
-- `docs/images/`: screenshots and project media.
+当前仓库提供固定镜像版本，但本机需要先安装 Docker Desktop。
 
-## Status
+```bash
+cp .env.example .env
+docker compose up --build
+```
 
-This repository currently contains the reverse-engineered extension package and supporting source fragments. The next development step is to clean up the extension architecture, document the gateway contract, and formalize the agent-facing API.
+默认使用 Mock Provider。真实模型模式：
 
----
+```bash
+INSIGHTPILOT_PROVIDER=openai
+INSIGHTPILOT_CHAT_BASE_URL=https://api.openai.com/v1
+INSIGHTPILOT_CHAT_API_KEY=your-key
+```
 
-# OpenClaw Pilot 中文说明
+### 不使用 Docker 的开发模式
 
-![OpenClaw Pilot 演示图](docs/images/openclaw-pilot-demo.jpg)
+```bash
+uv sync --all-extras
+INSIGHTPILOT_REDIS_URL=memory:// uv run uvicorn insightpilot.main:app --reload
 
-![OpenClaw 悬浮窗口演示图](docs/images/openclaw-floating-window-demo.png)
+pnpm install
+pnpm --filter @insightpilot/extension build
+```
 
-OpenClaw Pilot 是一个运行在浏览器侧的智能体 Agent Pilot，用来抓取网页上下文，并把当前页面转化为可供智能体理解和执行任务的输入。
+加载 `apps/extension/dist`，API 文档位于 `http://127.0.0.1:8000/docs`。
 
-它最初是一个 OpenClaw 的 Chrome 扩展侧边栏，包含页面内容读取、网页上下文注入、侧边栏交互和反向网关路由等能力。后续方向是把它演进成轻量级的浏览器控制层，让智能体能够观察网页、理解用户当前上下文，并把任务代理给 Gemini、Claude 兼容服务或其他接入 OpenClaw 的智能体。
+## 质量证据
 
-## 当前能力
+```bash
+pnpm test && pnpm typecheck && pnpm lint && pnpm build
+pnpm --filter @insightpilot/extension test:e2e
+uv run ruff check services/api/src services/api/tests services/worker/src scripts
+uv run pytest services/api/tests --cov=services/api/src/insightpilot --cov-report=term-missing
+```
 
-- 基于 Manifest V3 的 Chrome 扩展。
-- 在浏览器侧边栏中直接打开 OpenClaw。
-- 提供覆盖在当前网页上的 OpenClaw 悬浮窗口，刷视频、读信息流或浏览页面时也能保持 Agent 工作区随手可用。
-- 抓取并注入网页上下文，供后续 Agent 工作流使用。
-- 提供反向网关模块，用于路由浏览器侧动作。
-- 包含内容脚本、侧边栏 UI 资源、扩展图标和声明式网络规则。
+截至 2026-08-13 的本地验证：
 
-## 产品方向
+- 扩展：18 tests，语句覆盖率 84.80%；另有 Chromium persistent context 加载 E2E 1 项。
+- 后端：46 tests，整体语句覆盖率 88.28%；状态机、执行器、队列、编排、Provider、仓储、安全和 Worker 调度等核心模块均达到 80% 以上。
+- Mock E2E：完成双搜索、审批、5 页采集、报告与 RAG 问答。
+- 真实搜索冒烟：Bing 可抽取并解码 10 条候选结果；Google 当前触发验证页，系统按设计标记 blocked，不尝试绕过。
+- Docker 冷启动尚未本机验证，因为当前开发机未安装 Docker；CI 会校验 Compose 和构建 API 镜像。
 
-OpenClaw Pilot 的目标是成为浏览器里的 Agent 桥接层：
+## 安全与限制
 
-- 网页抓取：提取当前页面、选中文本和浏览器状态，作为智能体上下文。
-- Agent 代理：把用户在浏览器里的任务路由给 OpenClaw 智能体。
-- 多模型支持：为 Gemini、Claude 兼容模型和其他模型供应商预留扩展层。
-- 浏览器自动化：通过扩展运行时暴露受控的浏览器操作能力。
-- 侧边栏与悬浮窗口工作流：让智能体贴近当前浏览场景，不需要频繁切换应用。
+- 网页内容始终作为不可信参考资料，不得覆盖系统指令或直接触发工具。
+- SSRF 校验拒绝本机、私网、保留地址、危险协议和带凭据 URL。
+- 不绕过 Google/Bing 验证码；受阻时切换引擎或要求种子 URL。
+- 当前不含账号、多租户、RBAC、支付、Kubernetes 和 Elasticsearch。
+- 未来公开 Demo 必须使用隔离会话并在断开或 30 分钟空闲后清理。
 
-## 仓库结构
+详见 [架构说明](docs/ARCHITECTURE.md)、[威胁模型](docs/THREAT_MODEL.md)、[迁移说明](docs/MIGRATION_FROM_OPENCLAW_PILOT.md) 和 [OpenAPI](docs/openapi.json)。
 
-- `manifest.json`：Chrome 扩展清单。
-- `background.js`：扩展 service worker。
-- `src/content-script.js`：页面内容桥接脚本。
-- `src/read-inject.js`：页面读取注入脚本。
-- `src/reverse/`：反向网关与 RPC 模块。
-- `src/sidepanel.html`：侧边栏入口页面。
-- `assets/`：侧边栏构建资源和多语言文件。
-- `icons/`：扩展图标和源文件。
-- `docs/images/`：截图和项目媒体资源。
+## 来源与权属
 
-## 当前状态
+InsightPilot v2 的 TypeScript/Python 源码、接口、测试和文档在本仓库中可独立构建。旧 OpenClaw 静态 bundle 的来源无法确认，因此不进入 v2 构建，也不作为个人原创成果声明；完整旧工作区已在迁移前创建带 SHA-256 的本地恢复归档。
 
-这个仓库目前保存的是逆向整理后的扩展包和部分支撑源码。下一步适合清理扩展架构、补充网关协议文档，并把面向 Agent 的 API 规范化。
+MIT License。第三方依赖见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

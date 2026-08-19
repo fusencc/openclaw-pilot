@@ -1,0 +1,14 @@
+.git
+.claude
+.learnings
+.venv
+node_modules
+apps/extension/dist
+apps/extension/coverage
+chrome
+docs/superpowers
+coverage
+test-results
+*.db
+*.log
+.env
